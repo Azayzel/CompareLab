@@ -135,8 +135,52 @@ test('fails visibly when completion contains no displayable answer', async () =>
 
 test('honors non-2xx errors without dumping request body or secrets', async () => {
   await assert.rejects(runModel({ provider: 'openai', model: 'm', prompt: 'hi' },
-    { apiKey: 'TOPSECRET', fetchImpl: async () => response({ error: { message: 'No quota' } }, 429) }),
-    e => e.message.includes('429') && !e.message.includes('TOPSECRET'));
+    { apiKey: 'TOPSECRET', fetchImpl: async () => response({ error: { message: 'Rejected TOPSECRET' } }, 429) }),
+    e => e.message.includes('429') && e.message.includes('quota') && !e.message.includes('TOPSECRET'));
+});
+
+test('provider failures and partial completions do not become successful answers', async () => {
+  for (const [provider, body, error] of [
+    ['ollama', null, /invalid response object/],
+    ['ollama', { done: false, message: { content: 'partial' } }, /incomplete/],
+    ['openai', { choices: [{ finish_reason: 'content_filter', message: { content: 'partial' } }] }, /filtered/],
+    ['openai', { error: { message: 'failed' }, choices: [{ message: { content: 'partial' } }] }, /reported an error/]
+  ]) {
+    await assert.rejects(runModel({ provider, model: 'm', prompt: 'hi' },
+      { fetchImpl: async () => response(body) }), error);
+  }
+});
+
+test('response limit counts bytes, preserves split UTF-8 and cancels oversized streams', async () => {
+  const input = { provider: 'ollama', model: 'm', prompt: 'hi' };
+  const bytes = Buffer.from(JSON.stringify({ message: { content: 'café' } }));
+  const split = bytes.indexOf(0xc3) + 1;
+  const result = await runModel(input, { fetchImpl: async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.subarray(0, split));
+      controller.enqueue(bytes.subarray(split));
+      controller.close();
+    }
+  })) });
+  assert.equal(result.response, 'café');
+  let cancelled = false;
+  await assert.rejects(runModel(input, { fetchImpl: async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1)); },
+    cancel() { cancelled = true; }
+  })) }), /2 MiB/);
+  assert.equal(cancelled, true);
+});
+
+test('Ollama associates reused call IDs with the correct turn', async () => {
+  const conversation = ['first', 'second'].flatMap(name => [
+    { role: 'assistant', content: '', toolCalls: [{ name, callId: '1', input: {} }] },
+    { role: 'tool', content: 'result', toolCallId: '1' }
+  ]);
+  await runModel({ provider: 'ollama', model: 'm', prompt: 'hi' }, { conversation, fetchImpl: async (_, init) => {
+    const turns = JSON.parse(init.body).messages;
+    assert.deepEqual(turns.filter(turn => turn.role === 'tool').map(turn => turn.tool_name), ['first', 'second']);
+    return response({ message: { content: 'ok' } });
+  } });
 });
 
 test('cancellation before or during a request aborts provider execution', async () => {

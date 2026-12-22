@@ -176,27 +176,19 @@ function parseAssessment(text, packet, reversed = false) {
     ...(promptChanges ? { promptChanges } : {}) };
 }
 
-function words(value) {
-  return String(value ?? '').match(/\s+|[^\s]+/g) || [];
-}
-
-function normalize(value) {
-  return String(value ?? '').trim().replace(/\s+/g, ' ');
-}
-
 function countWords(value) {
-  const m = normalize(value).match(/\S+/g);
-  return m ? m.length : 0;
+  const word = /\S+/g;
+  let count = 0;
+  while (word.test(value)) count++;
+  return count;
 }
 
 function diffText(left, right) {
-  const a = words(left);
-  const b = words(right);
-  if (a.join('') === b.join('')) {
-    return [{ type: 'equal', text: a.join('') }];
-  }
-  if (!a.length) return [{ type: 'add', text: b.join('') }];
-  if (!b.length) return [{ type: 'remove', text: a.join('') }];
+  const original = String(left ?? '');
+  const edited = String(right ?? '');
+  if (original === edited) return [{ type: 'equal', text: original }];
+  const a = original.match(/\s+|\S+/g) || [];
+  const b = edited.match(/\s+|\S+/g) || [];
   let start = 0;
   let end = 0;
   while (start < Math.min(a.length, b.length) && a[start] === b[start]) start++;
@@ -204,10 +196,16 @@ function diffText(left, right) {
   if (start || end) {
     return [
       ...(start ? [{ type: 'equal', text: a.slice(0, start).join('') }] : []),
-      ...diffText(a.slice(start, a.length - end).join(''), b.slice(start, b.length - end).join('')),
+      ...diffTokens(a.slice(start, a.length - end), b.slice(start, b.length - end)),
       ...(end ? [{ type: 'equal', text: a.slice(a.length - end).join('') }] : [])
-    ].filter(span => span.text);
+    ];
   }
+  return diffTokens(a, b);
+}
+
+function diffTokens(a, b) {
+  if (!a.length) return [{ type: 'add', text: b.join('') }];
+  if (!b.length) return [{ type: 'remove', text: a.join('') }];
   if (a.length * b.length > MAX_MATRIX_CELLS) {
     return [
       { type: 'remove', text: a.join('') },
@@ -377,6 +375,8 @@ function compare(input) {
     throw new Error('Executable check observations do not match these outputs and checker.');
   }
   const spans = diffText(baseline.response, candidate.response);
+  const baselineWords = countWords(baseline.response);
+  const candidateWords = baseline.response === candidate.response ? baselineWords : countWords(candidate.response);
   const promptSpans = kind === 'prompt'
     ? diffText(resolvePrompt(input.prompt, input.baseline?.prompt), resolvePrompt(input.prompt, input.candidate?.prompt)) : null;
   const comparisonMode = input.comparisonMode || 'end-to-end';
@@ -421,9 +421,8 @@ function compare(input) {
     spans,
     ...(kind === 'prompt' ? { outputPassages: changePassages(spans) } : {}),
     measures: {
-      baselineWords: countWords(baseline.response),
-      candidateWords: countWords(candidate.response),
-      changedWordDelta: countWords(candidate.response) - countWords(baseline.response),
+      baselineWords, candidateWords,
+      changedWordDelta: candidateWords - baselineWords,
       interpretation: 'Text counts and diffs measure change, not correctness or quality.'
     },
     fairness: assessFairness(baseline, candidate, comparisonMode, testRun !== null, kind),

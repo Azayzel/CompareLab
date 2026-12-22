@@ -139,7 +139,13 @@ The extension can run from source or be installed locally from a VSIX built belo
 
 CompareLab is plain JavaScript, so there is no compilation or bundling step. Run the dependency-free build/validation command from the repository root:
 
+node bin/comparelab.js - --format md < examples/experiment.json
 ```sh
+
+Use `-` to pipe an experiment into the CLI. Both `baseline.response` and
+`candidate.response` must be non-empty strings. JSON is the default output.
+Invalid input or options produce a diagnostic on stderr and exit code 1.
+Failed required phrases are reported in the comparison, not as CLI errors.sh
 npm run build
 ```
 
