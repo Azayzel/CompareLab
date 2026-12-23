@@ -23,14 +23,15 @@ try {
     } else if (arg.startsWith('-') && arg !== '-') {
       throw new Error('Unknown option: ' + arg + '. Use --help for usage.');
     } else {
-      if (file) throw new Error('Expected one experiment file or - for stdin');
+      if (file !== undefined) throw new Error('Expected one experiment file or - for stdin');
       file = arg;
     }
   }
   if (!file) throw new Error('Supply an experiment file or - for stdin');
-  const raw = fs.readFileSync(file === '-' ? 0 : file, 'utf8');
+  const raw = fs.readFileSync(file === '-' ? 0 : file);
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
   let experiment;
-  try { experiment = JSON.parse(raw.replace(/^\uFEFF/, '')); }
+  try { experiment = JSON.parse(text); }
   catch { throw new Error('Invalid JSON in ' + (file === '-' ? 'stdin' : file)); }
   for (const side of ['baseline', 'candidate']) {
     const response = experiment?.[side]?.response;

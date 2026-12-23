@@ -23,6 +23,8 @@ test('offline CLI rejects ambiguous arguments and incomplete experiments without
   for (const [args, input, error] of [
     [['-', '--typo'], undefined, /Unknown option/],
     [['-', '-'], undefined, /one experiment/],
+    [['', '-'], undefined, /one experiment/],
+    [['-'], Buffer.from('{"baseline":{"response":"\xff"},"candidate":{"response":"ok"}}', 'latin1'), /UTF-8/i],
     [['-'], '{', /Invalid JSON in stdin/],
     [['-'], '{"baseline":{"response":"answer"}}', /candidate.response/]
   ]) {

@@ -139,16 +139,42 @@ test('honors non-2xx errors without dumping request body or secrets', async () =
     e => e.message.includes('429') && e.message.includes('quota') && !e.message.includes('TOPSECRET'));
 });
 
+test('stream cancellation failures do not replace the HTTP status or byte limit diagnostic', async () => {
+  for (const [status, diagnostic] of [[429, /HTTP 429.*quota/], [200, /2 MiB/]]) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        if (status === 200) controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1));
+      },
+      cancel() { cancelled = true; throw new Error('private transport detail'); }
+    });
+    await assert.rejects(runModel({ provider: 'openai', model: 'm', prompt: 'hi' },
+      { fetchImpl: async () => new Response(body, { status }) }),
+      error => diagnostic.test(error.message) && !error.message.includes('private transport detail'));
+    assert.equal(cancelled, true);
+  }
+});
+
 test('provider failures and partial completions do not become successful answers', async () => {
   for (const [provider, body, error] of [
     ['ollama', null, /invalid response object/],
     ['ollama', { done: false, message: { content: 'partial' } }, /incomplete/],
+    ['ollama', { done: 'false', message: { content: 'partial' } }, /incomplete/],
+    ['openai', { choices: { 0: { message: { content: 'partial' } } } }, /invalid response/],
     ['openai', { choices: [{ finish_reason: 'content_filter', message: { content: 'partial' } }] }, /filtered/],
+    ['openai', { choices: [{ message: { refusal: 'declined', content: 'partial' } }] }, /refused/],
+    ['openai', { choices: [{ finish_reason: 'tool_calls', message: { content: 'looking up' } }] }, /tool call/],
     ['openai', { error: { message: 'failed' }, choices: [{ message: { content: 'partial' } }] }, /reported an error/]
   ]) {
     await assert.rejects(runModel({ provider, model: 'm', prompt: 'hi' },
       { fetchImpl: async () => response(body) }), error);
   }
+});
+
+test('invalid UTF-8 in an otherwise valid answer is not silently replaced', async () => {
+  const bytes = Buffer.from('{"message":{"content":"\xff"}}', 'latin1');
+  await assert.rejects(runModel({ provider: 'ollama', model: 'm', prompt: 'hi' },
+    { fetchImpl: async () => new Response(bytes) }), /UTF-8/i);
 });
 
 test('response limit counts bytes, preserves split UTF-8 and cancels oversized streams', async () => {
@@ -181,6 +207,15 @@ test('Ollama associates reused call IDs with the correct turn', async () => {
     assert.deepEqual(turns.filter(turn => turn.role === 'tool').map(turn => turn.tool_name), ['first', 'second']);
     return response({ message: { content: 'ok' } });
   } });
+});
+
+test('Ollama tool results must match an outstanding call from the current turn', async () => {
+  const call = { role: 'assistant', content: '', toolCalls: [{ name: 'first', callId: '1', input: {} }] };
+  const result = { role: 'tool', content: 'result', toolCallId: '1' };
+  for (const conversation of [[call, result, result], [call, { role: 'user', content: 'next' }, result]]) {
+    await assert.rejects(runModel({ provider: 'ollama', model: 'm', prompt: 'hi' },
+      { conversation, fetchImpl: () => assert.fail('Invalid history should not be sent') }), /no matching Ollama tool call/);
+  }
 });
 
 test('cancellation before or during a request aborts provider execution', async () => {
