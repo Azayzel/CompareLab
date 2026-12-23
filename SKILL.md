@@ -32,7 +32,9 @@ Compare responses with the controlled-experiment discipline of a performance reg
 ```sh
 node bin/comparelab.js examples/experiment.json --format md
 node bin/comparelab.js examples/experiment.json --format json > comparison.json
-node --test
+node bin/comparelab.js - --format md < examples/experiment.json
 ```
+
+Supply a UTF-8 JSON file or use `-` for stdin. Both `baseline.response` and `candidate.response` must contain non-blank text. Failed phrase checks are reported in the comparison, not as CLI errors.
 
 The comparison JSON may contain full task, evidence, and response text. Use approved/private storage. The UI supports two variants, non-streaming Ollama/compatible-provider runs, and optional Copilot review. Copilot access, consent, policy, and quota apply; direct evaluation is not Agent-mode tool orchestration. The CLI remains offline. No calibrated model leaderboard, provider-limit discovery, or statistical conclusion is supplied.

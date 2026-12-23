@@ -32,8 +32,9 @@ VS Code models are discovered through the editor's Language Model API and use th
 
 - Remote requests require HTTPS; localhost/loopback HTTP is allowed.
 - Credentials in URLs, URL query strings/fragments, and HTTP redirects are rejected.
-- HTTP provider requests and VS Code generation requests have a **180-second timeout** and a **2 MiB** response limit. These per-request limits are not an overall investigation budget or a limit on retained tool-result text.
-- Direct Copilot reviews count complete request messages against the selected model's reported input-token limit, without a fixed character cap or silent evidence truncation. They retain a 180-second evaluation timeout and a 2 MiB streamed-response limit. Reversed-order checking runs two reviews by default, with at most one extra citation correction request across both orders. Request counts include corrections; token counts are estimates, not billed usage.
+- HTTP provider requests have a **180-second timeout**. VS Code generation defaults to **600 seconds** (configurable). Both have a **2 MiB** response limit. These per-request limits are not an overall investigation budget or a limit on retained tool-result text.
+- HTTP errors show the status and local troubleshooting guidance rather than echoing provider error bodies, which may contain request data. CompareLab does not automatically retry failed HTTP requests.
+- Direct Copilot reviews count complete request messages against the selected model's reported input-token limit, without a fixed character cap or silent evidence truncation. The configured VS Code timeout covers the entire review stage, with a 2 MiB limit per streamed response. Reversed-order checking runs two reviews by default, with at most one extra citation correction request across both orders. Request counts include corrections; token counts are estimates, not billed usage.
 - The separate **Open review in Chat** draft retains its 150,000-character limit because CompareLab cannot inspect the eventual Chat model. Review the draft before submitting it.
 - These constraints are not a complete defense against malicious local services, DNS rebinding, compromised TLS, or untrusted providers. Only configure endpoints you trust.
 - Automated tests use mocks; no live security audit or production-provider certification has been completed.

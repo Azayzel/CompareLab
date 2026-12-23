@@ -373,6 +373,8 @@ The output-token setting uses `max_completion_tokens` by default. If a compatibl
 
 Remote endpoints must use **HTTPS**; HTTP is permitted only for local loopback addresses. Embedded URL credentials, query strings, fragments, and redirects are rejected. **Requests to these endpoints are sent only after clicking Run or Run comparison.** Copilot evaluation uses VS Code's separate Language Model API.
 
+Both HTTP providers have a 180-second timeout and a 2 MiB response limit per request. CompareLab rejects malformed UTF-8, incomplete Ollama replies, and filtered or refused OpenAI completions rather than comparing partial text. HTTP errors show the status instead of the provider's response body.
+
 ### Generate both without tools
 
 Configure providers and model IDs on both sides, then open **Other actions → Generate both (no tools)**. This skips tools and evaluation regardless of comparison mode. Runs execute **sequentially** by default to reduce resource contention on a shared local GPU; the **Run models simultaneously** checkbox also applies to this action. Each successful run updates its response, reported model ID, token usage and finish reason when available. If one side fails, the other is still attempted.
@@ -396,8 +398,10 @@ The dependency-free CLI compares **supplied** responses and does **not** call mo
 ```sh
 node bin/comparelab.js examples/experiment.json --format md
 node bin/comparelab.js examples/experiment.json --format json > comparison.json
-node --test
+node bin/comparelab.js - --format md < examples/experiment.json
 ```
+
+Use `-` to read UTF-8 JSON from stdin instead of a file. Both `baseline.response` and `candidate.response` must be non-blank strings. Output defaults to JSON; use `--format md` for Markdown. Invalid input or options produce a diagnostic on stderr and exit code 1. Failed required phrases appear in the report and do not change the exit code.
 
 Basic input shape:
 

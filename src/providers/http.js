@@ -46,29 +46,33 @@ async function readBounded(response) {
   const reader = response.body?.getReader?.();
   if (!reader) throw new Error('Model server returned no response body');
   let bytes = 0;
-  const parts = [];
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '';
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > MAX_RESPONSE_BYTES) throw new Error('Model response exceeded the 2 MiB safety limit');
-      parts.push(value);
+      text += decoder.decode(value, { stream: true });
     }
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(parts.map(x => Buffer.from(x))).toString('utf8');
+  return text + decoder.decode();
 }
 
-function serverError(value, status) {
-  let message = '';
-  try {
-    const parsed = JSON.parse(value);
-    message = parsed?.error?.message || parsed?.error || '';
-  } catch {}
-  const safe = typeof message === 'string' ? message.slice(0, 240) : '';
-  return new Error('Model request failed (HTTP ' + status + ')' + (safe ? ': ' + safe : ''));
+function serverError(status) {
+  const hints = {
+    400: 'Check the model ID and supported generation settings.',
+    401: 'Check the API key for this endpoint.',
+    403: 'Check access to the selected model.',
+    404: 'Check the endpoint base URL and model ID.',
+    413: 'Reduce the prompt or evidence size.',
+    429: 'Check your quota or wait before retrying. Disable simultaneous models to reduce request bursts.'
+  };
+  const hint = hints[status] || (status >= 500 ? 'Check provider availability before retrying.' : '');
+  return new Error('Model request failed (HTTP ' + status + ')' + (hint ? ': ' + hint : ''));
 }
 
 function getContent(message) {
@@ -97,14 +101,25 @@ function validateModelInput(input) {
 
 async function runModel(input, { apiKey, fetchImpl = globalThis.fetch, signal, conversation, tools } = {}) {
   const { provider, endpoint, model, prompt, systemPrompt, context, maxOutput, temperature } = validateModelInput(input);
-  const messages = conversation ? conversation.map(message => ({
-    role: message.role, content: message.content,
-    ...(message.role === 'tool' ? (provider === 'ollama'
-      ? { tool_name: conversation.flatMap(turn => turn.toolCalls || []).find(call => call.callId === message.toolCallId)?.name }
-      : { tool_call_id: message.toolCallId }) : {}),
-    ...(message.toolCalls ? { tool_calls: message.toolCalls.map(call => ({ id: call.callId, type: 'function',
-      function: { name: call.name, arguments: provider === 'ollama' ? call.input : JSON.stringify(call.input) } })) } : {})
-  })) : [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), { role: 'user', content: prompt }];
+  const toolNames = provider === 'ollama' && conversation ? new Map() : null;
+  const messages = conversation ? conversation.map(message => {
+    const turn = { role: message.role, content: message.content };
+    if (message.role === 'tool') {
+      if (toolNames) {
+        turn.tool_name = toolNames.get(message.toolCallId);
+        if (!turn.tool_name) throw new Error('Tool result has no matching Ollama tool call');
+        toolNames.delete(message.toolCallId);
+      } else turn.tool_call_id = message.toolCallId;
+    } else toolNames?.clear();
+    if (message.toolCalls) {
+      turn.tool_calls = message.toolCalls.map(call => {
+        toolNames?.set(call.callId, call.name);
+        return { id: call.callId, type: 'function',
+          function: { name: call.name, arguments: provider === 'ollama' ? call.input : JSON.stringify(call.input) } };
+      });
+    }
+    return turn;
+  }) : [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), { role: 'user', content: prompt }];
   const headers = { 'Content-Type': 'application/json' };
   let target, body;
   if (provider === 'ollama') {
@@ -141,23 +156,38 @@ async function runModel(input, { apiKey, fetchImpl = globalThis.fetch, signal, c
       method: 'POST', headers, body: JSON.stringify(body),
       redirect: 'error', signal: controller.signal
     });
+    if (!res.ok) throw serverError(res.status);
     text = await readBounded(res);
     controller.signal.throwIfAborted();
   } catch (error) {
     if (signal?.aborted) throw new DOMException('Model request cancelled', 'AbortError');
-    if (controller.signal.reason?.name === 'TimeoutError' || error.name === 'TimeoutError') throw new Error('Model request timed out after 180 seconds');
-    throw new Error('Could not contact model endpoint: ' + (error.message || 'connection failed'));
+    if (controller.signal.reason?.name === 'TimeoutError' || error?.name === 'TimeoutError') throw new Error('Model request timed out after 180 seconds');
+    if (!res) throw new Error('Could not contact model endpoint: ' + (error?.message || 'connection failed'));
+    // The reader has released its lock. Keep the original diagnostic if cleanup also fails.
+    try { await res.body?.cancel(); }
+    catch { throw new Error(error.message + ' The response stream could not be cancelled.'); }
+    throw error;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', cancel);
   }
-  if (!res.ok) throw serverError(text, res.status);
   let data;
   try { data = JSON.parse(text); } catch { throw new Error('Model endpoint returned invalid JSON'); }
-  const response = provider === 'ollama' ? getContent(data.message) : getContent(data?.choices?.[0]?.message);
-  const message = provider === 'ollama' ? data.message : data?.choices?.[0]?.message;
-  if (tools && message?.tool_calls != null && !Array.isArray(message.tool_calls)) throw new Error('Model returned an invalid tool call list');
-  const toolCalls = tools ? (message?.tool_calls || []).map((call, index) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Model endpoint returned an invalid response object');
+  if (data.error) throw new Error('Model endpoint reported an error. Check the selected model and provider logs.');
+  if (provider === 'ollama' && data.done !== undefined && data.done !== true) {
+    throw new Error('Ollama returned an incomplete response. Check that the endpoint supports non-streaming chat.');
+  }
+  if (provider === 'openai' && !Array.isArray(data.choices)) throw new Error('Model endpoint returned invalid response choices');
+  const choice = provider === 'openai' ? data.choices[0] : undefined;
+  if (choice?.finish_reason === 'content_filter') {
+    throw new Error('The provider filtered this completion. Partial text cannot be compared.');
+  }
+  if (choice?.message?.refusal) throw new Error('Model refused the request. Partial text cannot be compared.');
+  const message = provider === 'ollama' ? data.message : choice?.message;
+  const response = getContent(message);
+  if (message?.tool_calls != null && !Array.isArray(message.tool_calls)) throw new Error('Model returned an invalid tool call list');
+  const toolCalls = tools?.length ? (message?.tool_calls || []).map((call, index) => {
     if (!call || typeof call.function?.name !== 'string' || (provider !== 'ollama' && (typeof call.id !== 'string' || !call.id))) {
       throw new Error('Model returned an invalid tool call');
     }
@@ -167,11 +197,11 @@ async function runModel(input, { apiKey, fetchImpl = globalThis.fetch, signal, c
     }
     return { callId: call.id || 'call-' + (conversation?.length || 0) + '-' + index, name: call.function?.name, input: args };
   }) : [];
-  if (!response && provider === 'openai' && data?.choices?.[0]?.message?.refusal) {
-    throw new Error('Model refused the request without returning response text');
-  }
-  if ((typeof response !== 'string' || !response.trim()) && !toolCalls.length) {
+  if (!response.trim() && !toolCalls.length) {
     throw new Error('Model returned no visible text (possibly a tool-only or reasoning-only completion)');
+  }
+  if (!toolCalls.length && (message?.tool_calls?.length || choice?.finish_reason === 'tool_calls')) {
+    throw new Error('Model requested a tool call instead of returning a final response.');
   }
   const counts = provider === 'ollama'
     ? { input: data.prompt_eval_count, output: data.eval_count }
@@ -187,7 +217,7 @@ async function runModel(input, { apiKey, fetchImpl = globalThis.fetch, signal, c
     contextWindowSource: provider === 'ollama' && context ? 'configured' : (input.contextWindowSource || 'unverified'),
     inputTokens, outputTokens, maxOutputTokens: maxOutput,
     usageTurns: [usageTurn({ model, reportedModel: typeof data.model === 'string' ? data.model : null, inputTokens, outputTokens })],
-    finishReason: provider === 'ollama' ? (data.done_reason || null) : (data.choices?.[0]?.finish_reason || null),
+    finishReason: provider === 'ollama' ? (data.done_reason || null) : (choice?.finish_reason || null),
     temperature, runId: typeof data.id === 'string' ? data.id : null,
     elapsedMs: Date.now() - start
   };

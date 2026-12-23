@@ -15,10 +15,12 @@ function validateReviewSettings(review = {}) {
 }
 
 function evaluateChecks(baseline, candidate, checks = {}) {
-  const phrases = Array.isArray(checks.requiredPhrases) ? checks.requiredPhrases : [];
+  const phrases = Array.isArray(checks.requiredPhrases)
+    ? checks.requiredPhrases.filter(phrase => typeof phrase === 'string' && phrase.trim()) : [];
+  if (!phrases.length) return [];
   const responses = { baseline: responseContent(baseline.response).toLowerCase(),
     candidate: responseContent(candidate.response).toLowerCase() };
-  return phrases.filter(phrase => typeof phrase === 'string' && phrase.trim()).map(phrase => ({
+  return phrases.map(phrase => ({
     phrase, baseline: responses.baseline.includes(phrase.toLowerCase()),
     candidate: responses.candidate.includes(phrase.toLowerCase())
   }));
